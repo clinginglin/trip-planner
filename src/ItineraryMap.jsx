@@ -47,7 +47,7 @@ const days = [
   { t: "Oct 18 (Sun) — French Riviera", s: [
     G("Morning"), { n: "Èze village", la: 43.7278, ln: 7.362 },
     G("Afternoon"), { n: "Monaco — Monte Carlo", la: 43.7384, ln: 7.4246 }, { n: "Prince's Palace", la: 43.7314, ln: 7.4197 }, { n: "Monaco Cathedral", la: 43.73, ln: 7.4256 },
-    G("Optional"), { n: "Menton", la: 43.7765, ln: 7.5 }] },
+    { n: "Menton", la: 43.7765, ln: 7.5 }] },
   { t: "Oct 19 (Mon) — Nice → Florence", s: [
     { n: "Nice Airport", la: 43.6584, ln: 7.2159 }, { n: "Florence (Piazza del Duomo)", la: 43.7731, ln: 11.256 }] },
   { t: "Oct 20 (Tue) — Florence", s: [
@@ -131,7 +131,7 @@ const seedAccommodation = (i) => {
 function normalizePlan(arr) {
   return arr.map((d, i) => {
     const items = Array.isArray(d.items)
-      ? d.items.filter((it) => !(it.type === "group" && it.label === "Evening"))
+      ? d.items.filter((it) => !(it.type === "group" && (it.label === "Evening" || it.label === "Optional")))
       : d.items;
     return {
       ...d,
@@ -197,16 +197,16 @@ const prefersReducedMotion = () =>
 /* ===========================================================================
    Leaflet map (primary). Loads Leaflet from cdnjs + OSM tiles.
 =========================================================================== */
-function LeafletMap({ stops, focus, onSelect, activeId, addMode, onAddAt, fitSignal }) {
+function LeafletMap({ stops, focus, onSelect, onDeselect, activeId, fitSignal }) {
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const markersRef = useRef({});
   const overlaysRef = useRef([]);
-  const addRef = useRef({ addMode, onAddAt });
+  const addRef = useRef({ onDeselect });
   const stopsRef = useRef(stops);
   const fitRef = useRef(null);
 
-  useEffect(() => { addRef.current = { addMode, onAddAt }; }, [addMode, onAddAt]);
+  useEffect(() => { addRef.current = { onDeselect }; }, [onDeselect]);
   useEffect(() => { stopsRef.current = stops; }, [stops]);
 
   // Initialise once.
@@ -248,9 +248,9 @@ function LeafletMap({ stops, focus, onSelect, activeId, addMode, onAddAt, fitSig
     });
     map.addControl(new Recenter());
 
-    map.on("click", (e) => {
+    map.on("click", () => {
       const a = addRef.current;
-      if (a.addMode && a.onAddAt) a.onAddAt(e.latlng.lat, e.latlng.lng);
+      if (a.onDeselect) a.onDeselect();
     });
     mapRef.current = map;
     setTimeout(() => map.invalidateSize(), 60);
@@ -258,12 +258,6 @@ function LeafletMap({ stops, focus, onSelect, activeId, addMode, onAddAt, fitSig
     window.addEventListener("resize", onResize);
     return () => { window.removeEventListener("resize", onResize); map.remove(); mapRef.current = null; };
   }, []);
-
-  // Crosshair cursor while adding.
-  useEffect(() => {
-    const map = mapRef.current; if (!map) return;
-    map.getContainer().style.cursor = addMode ? "crosshair" : "";
-  }, [addMode]);
 
   // Rebuild markers + route on stops change (no auto-fit).
   useEffect(() => {
@@ -323,7 +317,7 @@ function LeafletMap({ stops, focus, onSelect, activeId, addMode, onAddAt, fitSig
 /* ===========================================================================
    SVG fallback (D3). Projects pins over the inline world outline.
 =========================================================================== */
-function SvgMap({ stops, focus, onSelect, activeId, addMode, onAddAt }) {
+function SvgMap({ stops, focus, onSelect, onDeselect, activeId }) {
   const wrapRef = useRef(null);
   const svgRef = useRef(null);
   const projRef = useRef(null);
@@ -370,14 +364,7 @@ function SvgMap({ stops, focus, onSelect, activeId, addMode, onAddAt }) {
 
   projRef.current = projection;
 
-  const handleBg = (e) => {
-    if (!addMode || !onAddAt || !projRef.current || !svgRef.current) return;
-    const rect = svgRef.current.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * (w / rect.width);
-    const y = (e.clientY - rect.top) * (h / rect.height);
-    const ll = projRef.current.invert([x, y]);
-    if (ll && isFinite(ll[0]) && isFinite(ll[1])) onAddAt(ll[1], ll[0]);
-  };
+  const handleBg = () => { if (onDeselect) onDeselect(); };
 
   const activePin = pins.find((p) => p.id === activeId) || (focus && pins.find((p) => p.id === focus.id));
 
@@ -386,7 +373,7 @@ function SvgMap({ stops, focus, onSelect, activeId, addMode, onAddAt }) {
       <svg
         ref={svgRef} width={w} height={h} viewBox={`0 0 ${w} ${h}`}
         role="img" aria-label="Map of the day's stops"
-        onClick={handleBg} style={{ cursor: addMode ? "crosshair" : "default" }}
+        onClick={handleBg} style={{ cursor: "default" }}
       >
         <rect x="0" y="0" width={w} height={h} fill="var(--water)" />
         <g className="tp-land">
@@ -617,9 +604,10 @@ export default function ItineraryMap() {
   const [focus, setFocus] = useState(null);
   const [activeId, setActiveId] = useState(null);
   const [addMode, setAddMode] = useState(false);
-  const [pasteText, setPasteText] = useState("");
-  const [geoBusy, setGeoBusy] = useState(false);
-  const [geoStatus, setGeoStatus] = useState("");
+  const [searchText, setSearchText] = useState("");
+  const [searchResults, setSearchResults] = useState([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchMsg, setSearchMsg] = useState("");
   const [focusId, setFocusId] = useState(null);
   const [fitSignal, setFitSignal] = useState(0);
   const [undo, setUndo] = useState(null);
@@ -629,6 +617,7 @@ export default function ItineraryMap() {
   const [grabId, setGrabId] = useState(null);
   const undoTimer = useRef(null);
   const firstVer = useRef(true);
+  const searchInputRef = useRef(null);
 
   const plan = versions[activeVersion];
   const dayItems = plan[dayIndex].items;
@@ -691,7 +680,7 @@ export default function ItineraryMap() {
   // Reset transient UI + refit when the day or version changes.
   useEffect(() => {
     setActiveId(null); setFocus(null); setAddMode(false); setFocusId(null);
-    setPasteText(""); setGeoStatus("");
+    setSearchText(""); setSearchResults([]); setSearchMsg("");
     setFitSignal((s) => s + 1);
   }, [dayIndex, activeVersion]);
 
@@ -847,68 +836,63 @@ export default function ItineraryMap() {
     setFocus({ id, ts: Date.now() });
   }, []);
 
-  const addStopAt = useCallback((lat, lon) => {
-    const id = uid();
-    updateItems((items) => [...items, { type: "stop", id, name: "New stop", lat: round4(lat), lon: round4(lon) }]);
-    setActiveId(id);
-    setFocusId(id);
-  }, [updateItems]);
+  const onDeselect = useCallback(() => { setActiveId(null); }, []);
 
-  // Turn a typed/pasted list of place names into pins by asking Claude for
-  // coordinates (the artifact calls the Anthropic API; no map knowledge needed).
-  // Geocode with the free Nominatim (OpenStreetMap) service — no API key.
-  // Biases each query with the day's city and throttles to ~1 request/sec per
-  // Nominatim's usage policy. Works from any normal browser (e.g. on Vercel).
-  async function geocodeAndAdd() {
-    const lines = pasteText.split(/[\n,;]+/).map((s) => s.trim()).filter(Boolean).slice(0, 20);
-    if (!lines.length) return;
-    setGeoBusy(true);
-
-    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    const geocodeOne = async (q) => {
-      const query = cityHint ? q + ", " + cityHint : q;
-      const url = "https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + encodeURIComponent(query);
-      const r = await fetch(url, { headers: { Accept: "application/json" } });
-      if (!r.ok) throw new Error("nominatim " + r.status);
-      const arr = await r.json();
-      if (Array.isArray(arr) && arr.length && arr[0].lat && arr[0].lon) {
-        return { lat: parseFloat(arr[0].lat), lon: parseFloat(arr[0].lon) };
-      }
-      return null;
+  // Clicking anywhere outside the map or a stop row clears the selection.
+  useEffect(() => {
+    const onDocClick = (e) => {
+      const t = e.target;
+      if (t && t.closest && (t.closest(".tp-map") || t.closest(".tp-stoprow"))) return;
+      setActiveId(null);
     };
+    document.addEventListener("click", onDocClick);
+    return () => document.removeEventListener("click", onDocClick);
+  }, []);
 
-    const missed = [];
-    let added = 0;
-    try {
-      for (let i = 0; i < lines.length; i++) {
-        setGeoStatus("Locating " + (i + 1) + " of " + lines.length + "…");
-        let res = null;
-        try { res = await geocodeOne(lines[i]); } catch (e) { res = undefined; }
-        if (res === undefined) { // network/service error — stop early
-          setGeoStatus("Couldn't reach the locator. You can still click the map to drop pins.");
-          setGeoBusy(false);
-          setPasteText(lines.slice(i).join("\n"));
-          return;
-        }
-        if (res) {
-          const id = uid();
-          updateItems((items) => [...items, { type: "stop", id, name: lines[i], lat: round4(res.lat), lon: round4(res.lon) }]);
-          setFitSignal((s) => s + 1);
-          added += 1;
-        } else {
-          missed.push(lines[i]);
-        }
-        if (i < lines.length - 1) await sleep(1100);
+  const addStopFromResult = (r) => {
+    const id = uid();
+    updateItems((items) => [...items, { type: "stop", id, name: r.name, lat: round4(r.lat), lon: round4(r.lon) }]);
+    setActiveId(id);
+    setFitSignal((s) => s + 1);
+    // keep the box open, just reset it so you can add another
+    setSearchText(""); setSearchResults([]); setSearchMsg("");
+    setTimeout(() => { if (searchInputRef.current) searchInputRef.current.focus(); }, 0);
+  };
+
+  // Place search via Nominatim, debounced to fire after you pause typing
+  // (not per keystroke, per Nominatim's usage policy). Biased to the day's city.
+  useEffect(() => {
+    if (!addMode) return;
+    const q = searchText.trim();
+    if (q.length < 3) { setSearchResults([]); setSearchMsg(""); setSearchBusy(false); return; }
+    let alive = true;
+    setSearchBusy(true); setSearchMsg("");
+    const t = setTimeout(async () => {
+      try {
+        const query = cityHint ? q + ", " + cityHint : q;
+        const url = "https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&namedetails=1&limit=6&q=" + encodeURIComponent(query);
+        const res = await fetch(url, { headers: { Accept: "application/json" } });
+        if (!res.ok) throw new Error("nominatim " + res.status);
+        const arr = await res.json();
+        if (!alive) return;
+        const results = (Array.isArray(arr) ? arr : [])
+          .map((x) => ({
+            name: (x.namedetails && x.namedetails.name) || String(x.display_name || "").split(",")[0].trim(),
+            address: String(x.display_name || ""),
+            lat: parseFloat(x.lat),
+            lon: parseFloat(x.lon),
+          }))
+          .filter((r) => isFinite(r.lat) && isFinite(r.lon));
+        setSearchResults(results);
+        setSearchMsg(results.length ? "" : "No matches — try adding more detail.");
+      } catch (e) {
+        if (alive) { setSearchResults([]); setSearchMsg("Couldn't reach the search service."); }
+      } finally {
+        if (alive) setSearchBusy(false);
       }
-      setPasteText(missed.join("\n"));
-      setGeoStatus(
-        (added ? "Added " + added + " stop" + (added > 1 ? "s" : "") + "." : "No matches found.") +
-        (missed.length ? " Couldn't place: " + missed.join(", ") + " — add more detail, or click the map." : "")
-      );
-    } finally {
-      setGeoBusy(false);
-    }
-  }
+    }, 550);
+    return () => { alive = false; clearTimeout(t); };
+  }, [searchText, addMode, cityHint]);
 
   const renameStop = (id, name) => updateItems((items) => items.map((x) => (x.id === id ? { ...x, name } : x)));
 
@@ -1141,27 +1125,35 @@ export default function ItineraryMap() {
 
           <button
             className={"tp-addtoggle" + (addMode ? " is-on" : "")}
-            onClick={() => setAddMode((m) => !m)}
+            onClick={() => { const nm = !addMode; setAddMode(nm); if (!nm) { setSearchText(""); setSearchResults([]); setSearchMsg(""); } }}
           >
-            {addMode ? "✓ Done adding" : "+ Add stops"}
+            {addMode ? "✓ Done" : "+ Add stop"}
           </button>
 
           {addMode && (
             <div className="tp-addpanel">
-              <textarea
-                className="tp-addbox"
-                value={pasteText}
-                placeholder={"e.g.\nColosseum\nTrevi Fountain\nPantheon"}
-                onChange={(e) => setPasteText(e.target.value)}
-                rows={3}
-              />
-              <div className="tp-addactions">
-                <button className="tp-editbtn" onClick={geocodeAndAdd} disabled={geoBusy || !pasteText.trim()}>
-                  {geoBusy ? "Locating…" : "Find & add to map"}
-                </button>
-                <span className="tp-addor">…or click the map to place a pin</span>
+              <div className="tp-search">
+                <input
+                  ref={searchInputRef}
+                  className="tp-searchbox"
+                  value={searchText}
+                  placeholder="Search a place…"
+                  autoFocus
+                  onChange={(e) => setSearchText(e.target.value)}
+                />
+                {(searchBusy || searchResults.length > 0 || searchMsg) && (
+                  <div className="tp-results">
+                    {searchBusy && <div className="tp-results-msg">Searching…</div>}
+                    {!searchBusy && searchResults.map((r, i) => (
+                      <button key={i} className="tp-result" onClick={() => addStopFromResult(r)}>
+                        <span className="tp-result-name">{r.name}</span>
+                        <span className="tp-result-addr">{r.address}</span>
+                      </button>
+                    ))}
+                    {!searchBusy && searchMsg && <div className="tp-results-msg">{searchMsg}</div>}
+                  </div>
+                )}
               </div>
-              {geoStatus && <div className="tp-addstatus">{geoStatus}</div>}
             </div>
           )}
 
@@ -1189,10 +1181,10 @@ export default function ItineraryMap() {
 
         <div className="tp-map-col">
           {mode === "leaflet" && (
-            <LeafletMap stops={stops} focus={focus} onSelect={selectStop} activeId={activeId} addMode={addMode} onAddAt={addStopAt} fitSignal={fitSignal} />
+            <LeafletMap stops={stops} focus={focus} onSelect={selectStop} onDeselect={onDeselect} activeId={activeId} fitSignal={fitSignal} />
           )}
           {mode === "svg" && (
-            <SvgMap stops={stops} focus={focus} onSelect={selectStop} activeId={activeId} addMode={addMode} onAddAt={addStopAt} />
+            <SvgMap stops={stops} focus={focus} onSelect={selectStop} onDeselect={onDeselect} activeId={activeId} />
           )}
           {mode === "loading" && (
             <div className="tp-map tp-map--loading"><div className="tp-spinner" aria-hidden="true" /><span>Loading map…</span></div>
@@ -1566,16 +1558,27 @@ html,body{margin:0;background:#fafafa;}
 .tp-addpanel{
   flex:0 0 auto;margin:0 8px 8px 0;padding:0;display:flex;flex-direction:column;gap:8px;
 }
-.tp-addlabel{font-family:var(--font-mono);font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);}
-.tp-addbox{
+.tp-search{position:relative;}
+.tp-searchbox{
   font-family:var(--font-sans);font-size:14px;color:var(--ink);background:var(--canvas);
-  border:1px solid var(--hairline);border-radius:8px;padding:10px 12px;resize:vertical;
-  min-height:66px;line-height:1.5;outline:none;transition:border-color .12s,background .12s;
+  border:1px solid var(--hairline);border-radius:8px;padding:9px 12px;width:100%;
+  outline:none;transition:border-color .12s,background .12s;
 }
-.tp-addbox:focus{border-color:var(--accent);background:var(--elevated);}
-.tp-addbox::placeholder{color:var(--faint);}
-.tp-addactions{display:flex;align-items:center;gap:12px;flex-wrap:wrap;}
-.tp-addor{font-family:var(--font-sans);font-size:12px;color:var(--mute);}
+.tp-searchbox:focus{border-color:var(--accent);background:var(--elevated);}
+.tp-searchbox::placeholder{color:var(--faint);}
+.tp-results{
+  position:absolute;left:0;right:0;bottom:calc(100% + 6px);z-index:20;
+  background:var(--elevated);border:1px solid var(--hairline);border-radius:10px;
+  box-shadow:0 8px 24px rgba(0,0,0,.14);max-height:260px;overflow-y:auto;padding:4px;
+}
+.tp-result{
+  display:flex;flex-direction:column;gap:1px;width:100%;text-align:left;
+  background:transparent;border:0;border-radius:6px;padding:7px 9px;cursor:pointer;transition:background .12s;
+}
+.tp-result:hover{background:var(--hairline-soft);}
+.tp-result-name{font-family:var(--font-sans);font-size:13.5px;font-weight:500;color:var(--ink);}
+.tp-result-addr{font-family:var(--font-sans);font-size:11.5px;color:var(--mute);line-height:1.35;}
+.tp-results-msg{font-family:var(--font-sans);font-size:12.5px;color:var(--mute);padding:8px 9px;}
 .tp-addstatus{
   font-family:var(--font-sans);font-size:12.5px;color:var(--body);line-height:1.45;
   background:var(--hairline-soft);border:1px solid var(--hairline);border-radius:6px;padding:8px 10px;
