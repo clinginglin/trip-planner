@@ -433,24 +433,37 @@ const VERSION_META = {
   visa: { label: "Visa application", hint: "Fixed plan for the France embassy" },
   trip: { label: "Actual trip", hint: "Flexible — tweak freely on the road" },
 };
-const hasStorage = () => {
-  try { return typeof window !== "undefined" && !!window.localStorage; }
-  catch (e) { return false; }
+// Shared persistence via Supabase (REST). Both versions live in the
+// `itinerary_versions` table, so edits sync across browsers and people.
+const SUPABASE_URL = "https://tlealswtqceqkzcbbclu.supabase.co";
+const SUPABASE_KEY = "sb_publishable_7ZWI_rW5DxWCCCqHA_5lJA_VaaAd5qE";
+const SUPABASE_REST = SUPABASE_URL + "/rest/v1/itinerary_versions";
+const SUPABASE_HEADERS = {
+  apikey: SUPABASE_KEY,
+  Authorization: "Bearer " + SUPABASE_KEY,
+  "Content-Type": "application/json",
 };
-const storeKey = (v) => "itinerary:" + v;
+const hasStorage = () => true;
 async function loadVersion(v) {
   try {
-    const raw = window.localStorage.getItem(storeKey(v));
-    if (raw) {
-      const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed) && parsed.length) return normalizePlan(parsed);
+    const r = await fetch(SUPABASE_REST + "?id=eq." + encodeURIComponent(v) + "&select=plan", { headers: SUPABASE_HEADERS });
+    if (!r.ok) return null;
+    const rows = await r.json();
+    if (Array.isArray(rows) && rows.length && Array.isArray(rows[0].plan) && rows[0].plan.length) {
+      return normalizePlan(rows[0].plan);
     }
-  } catch (e) { /* nothing saved yet or storage unavailable */ }
+  } catch (e) { /* offline or nothing saved yet — fall back to the built-in plan */ }
   return null;
 }
 async function saveVersion(v, plan) {
-  try { window.localStorage.setItem(storeKey(v), JSON.stringify(plan)); return true; }
-  catch (e) { return false; }
+  try {
+    const r = await fetch(SUPABASE_REST, {
+      method: "POST",
+      headers: { ...SUPABASE_HEADERS, Prefer: "resolution=merge-duplicates,return=minimal" },
+      body: JSON.stringify({ id: v, plan }),
+    });
+    return r.ok;
+  } catch (e) { return false; }
 }
 
 /* Inline editable field: reads like text, reveals an input box on hover,
